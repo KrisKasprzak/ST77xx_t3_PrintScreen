@@ -149,6 +149,10 @@ void loop() {}
 | [`PrintScreen_ST7789`](examples/PrintScreen_ST7789/PrintScreen_ST7789.ino) | ST7789 240 × 320 | Hardware read (frame buffer optional) |
 | [`PrintScreen_ST7735`](examples/PrintScreen_ST7735/PrintScreen_ST7735.ino) | ST7735 128 × 160 | Frame buffer |
 
+A capture saved by `PrintScreen_ST7796_TouchPaint` (480 × 320, converted from the BMP to PNG for this page):
+
+![Screen capture from the PrintScreen_ST7796_TouchPaint example](images/PrintScreen_ST7796_TouchPaint.png)
+
 ---
 
 ## API
