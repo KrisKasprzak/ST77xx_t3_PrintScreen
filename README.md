@@ -145,7 +145,7 @@ void loop() {}
 | Example | Display | Mode |
 |---|---|---|
 | [`PrintScreen_ST7796`](examples/PrintScreen_ST7796/PrintScreen_ST7796.ino) | ST7796 320 × 480 | Hardware read (frame buffer optional) |
-| [`PrintScreen_ST7796_TouchPaint`](examples/PrintScreen_ST7796_TouchPaint/PrintScreen_ST7796_TouchPaint.ino) | ST7796 320 × 480 + FT6336U touch | Hardware read (frame buffer optional). Finger painting, numbered captures (PAINT000.BMP, ...) and a viewer to step through them |
+| [`PrintScreen_ST7796_TouchPaint`](examples/PrintScreen_ST7796_TouchPaint/PrintScreen_ST7796_TouchPaint.ino) | ST7796 320 × 480 + FT6336U touch | Hardware read (frame buffer optional). Finger painting, numbered captures (Image_000.BMP, ...), step through saved images with < > and paint on them |
 | [`PrintScreen_ST7789`](examples/PrintScreen_ST7789/PrintScreen_ST7789.ino) | ST7789 240 × 320 | Hardware read (frame buffer optional) |
 | [`PrintScreen_ST7735`](examples/PrintScreen_ST7735/PrintScreen_ST7735.ino) | ST7735 128 × 160 | Frame buffer |
 

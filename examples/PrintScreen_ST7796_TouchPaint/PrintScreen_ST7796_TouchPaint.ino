@@ -5,13 +5,18 @@
   Paint code adapted from the Adafruit_ILI9341 "touchpaint" example
   (Limor Fried / Ladyada for Adafruit Industries, MIT license).
 
-  1. The screen starts black, with a row of color boxes and a "Capture" button
-  2. Drag a finger on the screen to draw lines, tap a color box to change color
-  3. Press "Capture": the screen is saved to the next free file on the SD card
-     (PAINT000.BMP, PAINT001.BMP, ...), then the saved file is drawn back so you
-     see what was captured. The buttons change to "<", ">" and "Clear"
-  4. "<" and ">" step through the saved files (wrapping around)
-  5. Press "Clear": back to step 1
+  Along the top: color boxes, then the buttons  [ < ] [ > ] [ Clear ] [ Capture ]
+
+  - Drag a finger on the screen to draw, tap a color box to change color
+  - "Capture" saves the screen to the next free file on the SD card
+    (Image_000.BMP, Image_001.BMP, ...) and draws it back from the card
+  - "<" and ">" load the previous / next saved file onto the screen (wrapping
+    around). The first press opens the newest ("<") or the oldest (">") file.
+    The file name shows on the Capture button for a moment. You can keep
+    painting on a loaded file; Capture saves it as a new file, the original
+    is not changed. Loading a file replaces the drawing on the screen, so
+    capture anything you want to keep first
+  - "Clear" starts again with a blank screen
 
   The button layout is made for landscape (rotation 1 or 3, 480 x 320).
 
@@ -25,7 +30,6 @@
 #include <ST7735_t3.h>
 #include <ST7796_t3.h>
 #include <ST77xx_t3_PrintScreen_SdFat.h>
-#include <Wire.h>
 #include <FT6336U.h>
 
 #define TFT_CS   4
@@ -63,23 +67,25 @@ const uint8_t otherSpiCS[] = { 10, 14 };
 #define NATIVE_W      320
 #define NATIVE_H      480
 
-// captures are saved as PAINT000.BMP ... PAINT999.BMP
-#define FILE_FORMAT   "PAINT%03d.BMP"
+// captures are saved as Image_000.BMP ... Image_999.BMP
+#define FILE_FORMAT   "Image_%03d.BMP"
 #define MAX_FILES     1000
 
-// size of the color selection boxes and the paintbrush
-#define BOXSIZE   40
+// top bar: color boxes, then the buttons. Painting happens below it
+#define BAR_H     40
+#define BOX_W     36
 #define PENRADIUS 3
 
-// buttons along the top right: [ < ] [ > ] [ Capture / Clear ]
-#define BTN_H     (BOXSIZE - 6)
-#define BTN_Y     3
-#define BTN_GAP   6
-#define MAIN_W    120
-#define ARROW_W   50
-#define MAIN_X    (Display.width() - MAIN_W - 3)
-#define NEXT_X    (MAIN_X - BTN_GAP - ARROW_W)
-#define PREV_X    (NEXT_X - BTN_GAP - ARROW_W)
+#define BTN_H       (BAR_H - 6)
+#define BTN_Y       3
+#define BTN_GAP     4
+#define CAPTURE_W   108           // fits a file name like "Image_003" (9 characters)
+#define CLEAR_W     72
+#define ARROW_W     34
+#define CAPTURE_X   (Display.width() - CAPTURE_W - 3)
+#define CLEAR_X     (CAPTURE_X - BTN_GAP - CLEAR_W)
+#define NEXT_X      (CLEAR_X - BTN_GAP - ARROW_W)
+#define PREV_X      (NEXT_X - BTN_GAP - ARROW_W)
 
 ST7796_t3 Display = ST7796_t3(TFT_CS, TFT_DC, TFT_RST);
 FT6336U ts(TOUCH_RST, TOUCH_INT);
@@ -89,10 +95,8 @@ const uint16_t colors[] = { ST7735_RED, ST7735_YELLOW, ST7735_GREEN,
 const uint8_t numColors = sizeof(colors) / sizeof(colors[0]);
 
 uint8_t currentColor = 0;
-bool viewing = false;             // false = painting, buttons: Capture
-                                  // true  = showing a saved file, buttons: < > Clear
-int viewIndex = 0;                // file being shown
-int nextIndex = 0;                // files PAINT000 .. nextIndex-1 exist
+int shownIndex = -1;              // saved file last loaded or captured, -1 = none
+int nextIndex = 0;                // files 000 .. nextIndex-1 exist
 
 bool penDown = false;
 int lastX, lastY;
@@ -138,7 +142,7 @@ void setup() {
     Serial.printf("%d saved file(s) on the SD card\n", nextIndex);
   }
 
-  drawPaintScreen();
+  clearScreen();
 }
 
 void loop() {
@@ -150,39 +154,33 @@ void loop() {
     return;
   }
 
-  // ---- buttons ----
-  if (inRect(x, y, MAIN_X, MAIN_W)) {
+  // ---- top bar: buttons and color boxes ----
+  if (y < BAR_H) {
     penDown = false;
-    if (viewing) {
-      drawPaintScreen();
+    if (inButton(x, y, CAPTURE_X, CAPTURE_W)) {
+      captureScreen();
+      waitForRelease();
+    }
+    else if (inButton(x, y, CLEAR_X, CLEAR_W)) {
+      clearScreen();
+      waitForRelease();
+    }
+    else if (inButton(x, y, PREV_X, ARROW_W)) {
+      stepImage(-1);
+      waitForRelease();
+    }
+    else if (inButton(x, y, NEXT_X, ARROW_W)) {
+      stepImage(1);
+      waitForRelease();
     }
     else {
-      captureScreen();
+      selectColor(x);
     }
-    waitForRelease();
     return;
-  }
-
-  if (viewing) {
-    if (inRect(x, y, PREV_X, ARROW_W)) {
-      showImage(stepIndex(viewIndex, -1));
-      waitForRelease();
-    }
-    else if (inRect(x, y, NEXT_X, ARROW_W)) {
-      showImage(stepIndex(viewIndex, 1));
-      waitForRelease();
-    }
-    return;               // no painting on a saved image
   }
 
   // ---- painting ----
-  if (y < BOXSIZE) {
-    selectColor(x);
-    penDown = false;
-    return;
-  }
-
-  if (!inCanvas(y)) {
+  if ((y - PENRADIUS) <= BAR_H || (y + PENRADIUS) >= Display.height()) {
     penDown = false;
     return;
   }
@@ -215,27 +213,36 @@ void loop() {
   Display.updateScreen();   // does nothing unless the frame buffer is on
 }
 
-// step 1: black screen, color boxes, Capture button
-void drawPaintScreen() {
-  viewing = false;
-  penDown = false;
+// blank black screen with the top bar
+void clearScreen() {
+  shownIndex = -1;
   Display.fillScreen(ST7735_BLACK);
-  for (uint8_t i = 0; i < numColors; i++) {
-    Display.fillRect(BOXSIZE * i, 0, BOXSIZE, BOXSIZE, colors[i]);
-  }
-  Display.drawRect(BOXSIZE * currentColor, 0, BOXSIZE, BOXSIZE, ST7735_WHITE);
-  drawButton(MAIN_X, MAIN_W, "Capture");
+  drawTopBar();
   Display.updateScreen();
 }
 
-// step 3: save the screen to the next free file, then show it
+// color boxes and buttons. Drawn over a loaded file too, so the bar always
+// shows the current color and the buttons work the same everywhere
+void drawTopBar() {
+  Display.fillRect(0, 0, Display.width(), BAR_H, ST7735_BLACK);
+  for (uint8_t i = 0; i < numColors; i++) {
+    Display.fillRect(BOX_W * i, 0, BOX_W, BAR_H, colors[i]);
+  }
+  Display.drawRect(BOX_W * currentColor, 0, BOX_W, BAR_H, ST7735_WHITE);
+  drawButton(PREV_X, ARROW_W, "<");
+  drawButton(NEXT_X, ARROW_W, ">");
+  drawButton(CLEAR_X, CLEAR_W, "Clear");
+  drawButton(CAPTURE_X, CAPTURE_W, "Capture");
+}
+
+// save the screen to the next free file, then draw it back from the card
 void captureScreen() {
 
   char name[16];
   int index = firstFreeIndex();     // checked again in case the card was changed
   if (index < 0) {
     Serial.println("Capture FAILED: no SD card, or all file names are used");
-    flashButton("SD error");
+    flashCapture("SD error");
     return;
   }
   fileName(index, name);
@@ -243,22 +250,38 @@ void captureScreen() {
   Serial.printf("Saving %s...", name);
   if (!SaveBMP24(&Display, TFT_CS, TFT_DC, SD_CS, name)) {
     Serial.println("save FAILED.");
-    flashButton("SD error");
+    flashCapture("SD error");
     return;
   }
   Serial.println("file saved.");
 
   nextIndex = index + 1;
-  showImage(index);
+  loadImage(index);
 }
 
-// draw a saved file, with the < > Clear buttons and the file name on top
-void showImage(int index) {
+// load the previous (-1) or next (+1) saved file
+void stepImage(int dir) {
+  if (nextIndex == 0) {
+    flashCapture("No files");
+    return;
+  }
+  int index;
+  if (shownIndex < 0) {
+    index = (dir < 0) ? nextIndex - 1 : 0;      // first press: newest or oldest
+  }
+  else {
+    index = ((shownIndex + dir) % nextIndex + nextIndex) % nextIndex;
+  }
+  loadImage(index);
+}
+
+// draw a saved file onto the screen, ready to paint on
+void loadImage(int index) {
 
   char name[16];
   fileName(index, name);
-  viewing = true;
-  viewIndex = index;
+  shownIndex = index;
+  penDown = false;
 
   Display.fillScreen(ST7735_BLACK);
   Display.updateScreen();
@@ -267,26 +290,11 @@ void showImage(int index) {
   bool ok = DrawBMP24(&Display, SD_CS, name);
   Serial.println(ok ? "drawing complete." : "draw FAILED.");
 
-  drawButton(PREV_X, ARROW_W, "<");
-  drawButton(NEXT_X, ARROW_W, ">");
-  drawButton(MAIN_X, MAIN_W, "Clear");
-
-  Display.setTextSize(2);
-  Display.setTextColor(ST7735_WHITE, ST7735_BLACK);
-  Display.setCursor(4, Display.height() - 20);
-  Display.print(name);
-  if (!ok) {
-    Display.print("  can't read file");
-  }
+  drawTopBar();
   Display.updateScreen();
-}
-
-// next saved file before (-1) or after (+1) this one, wrapping around
-int stepIndex(int index, int dir) {
-  if (nextIndex <= 0) {
-    return index;
-  }
-  return ((index + dir) % nextIndex + nextIndex) % nextIndex;
+  char *dot = strchr(name, '.');    // "Image_003.BMP" -> "Image_003"
+  if (dot) *dot = '\0';
+  flashCapture(ok ? name : "Bad file");
 }
 
 void fileName(int index, char *name) {
@@ -307,7 +315,7 @@ int firstFreeIndex() {
       }
     }
   }
-  sd.end();
+  // no sd.end() here: on Teensy it calls SPI.end(), which also stops the display
   return found;
 }
 
@@ -323,31 +331,27 @@ void drawButton(int16_t x, int16_t w, const char *label) {
 }
 
 // show a short message on the Capture button, then put the button back
-void flashButton(const char *msg) {
-  drawButton(MAIN_X, MAIN_W, msg);
+void flashCapture(const char *msg) {
+  drawButton(CAPTURE_X, CAPTURE_W, msg);
   Display.updateScreen();
-  delay(1500);
-  drawButton(MAIN_X, MAIN_W, "Capture");
+  delay(1200);
+  drawButton(CAPTURE_X, CAPTURE_W, "Capture");
   Display.updateScreen();
 }
 
-bool inRect(int x, int y, int16_t bx, int16_t bw) {
+bool inButton(int x, int y, int16_t bx, int16_t bw) {
   return (x >= bx) && (x < bx + bw) && (y >= BTN_Y) && (y < BTN_Y + BTN_H);
 }
 
-bool inCanvas(int y) {
-  return ((y - PENRADIUS) > BOXSIZE) && ((y + PENRADIUS) < Display.height());
-}
-
 void selectColor(int x) {
-  uint8_t c = x / BOXSIZE;
+  uint8_t c = x / BOX_W;
   if (c >= numColors || c == currentColor) {
     return;
   }
   // restore the old box, outline the new one
-  Display.fillRect(BOXSIZE * currentColor, 0, BOXSIZE, BOXSIZE, colors[currentColor]);
+  Display.fillRect(BOX_W * currentColor, 0, BOX_W, BAR_H, colors[currentColor]);
   currentColor = c;
-  Display.drawRect(BOXSIZE * currentColor, 0, BOXSIZE, BOXSIZE, ST7735_WHITE);
+  Display.drawRect(BOX_W * currentColor, 0, BOX_W, BAR_H, ST7735_WHITE);
   Display.updateScreen();
 }
 
@@ -371,34 +375,18 @@ void waitForRelease() {
   }
 }
 
+// reads n consecutive FT6336U registers in one I2C transfer. Like the FT6336U
 // reads the FT6336U and returns screen coordinates for DRAW_ROTATION.
-// The touch count and the X and Y registers (0x02 - 0x06) are read in one I2C
-// transfer, so X and Y always come from the same scan. Reading them one byte at
-// a time (as the FT6336U library does, with a 10 ms wait per byte) can mix bytes
-// from two scans while the finger moves, which makes a point jump by 256 pixels
+// Note: the library reads each coordinate a byte at a time (with a 10 ms wait per
+// byte), so while the finger moves the two bytes can come from different scans
+// and the point jumps by 256 pixels. The MAX_JUMP check in loop() skips those
 bool readTouch(int &x, int &y) {
 #if TOUCH_USE_INT
   if (digitalRead(TOUCH_INT) == HIGH) return false;   // no finger down
 #endif
-  uint8_t r[5];
-  Wire.beginTransmission(I2C_ADDR_FT6336U);
-  Wire.write(FT6336U_ADDR_TD_STATUS);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(I2C_ADDR_FT6336U, 5) != 5) return false;
-  for (uint8_t i = 0; i < 5; i++) {
-    r[i] = Wire.read();
-  }
-
-  uint8_t touches = r[0] & 0x0F;
-  if (touches == 0 || touches > 2) return false;
-
-  // event flag: 0 = press down, 1 = lift up, 2 = contact, 3 = no event.
-  // a lift-up sample can carry a stale position, so only use down and contact
-  uint8_t event = r[1] >> 6;
-  if (event == 1 || event == 3) return false;
-
-  int rx = ((r[1] & 0x0F) << 8) | r[2];
-  int ry = ((r[3] & 0x0F) << 8) | r[4];
+  if (ts.read_touch_number() == 0) return false;
+  int rx = ts.read_touch1_x();
+  int ry = ts.read_touch1_y();
   if (rx >= NATIVE_W || ry >= NATIVE_H) return false;
 
   switch (DRAW_ROTATION & 3) {
